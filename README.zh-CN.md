@@ -1,11 +1,18 @@
-# Multi-Agent MCP Dispatcher
+# Multi-Agent MCP for macOS
 
-[![MIT Licensed](https://img.shields.io/badge/license-MIT-brightgreen.svg?style=flat-square)](LICENSE)
+[English](README.md) · **简体中文** · [下载 Mac 版](https://github.com/ReuKingMata/multi-agent-mcp-mac/releases) · [版本记录](CHANGELOG.md) · [MIT 许可](LICENSE)
 
-[English](README.md) | 简体中文
+在 Mac 上给 Codex、Claude Code、Gemini 和 DeepSeek 分配编程任务，查看执行结果、提出修改意见并签收。看板显示各模型的配额、任务消耗的 Token 和执行器报告的费用。桌面窗口通过标准输入输出连接本地 MCP 调度器，无需常驻网络端口。
 
-Multi-Agent MCP Dispatcher 让 Antigravity 和其他 MCP 客户端将编码、评审任务派发给 Claude Code CLI、OpenAI Codex CLI、DeepSeek API，或通过 Antigravity CLI（`agy`）派发给 Gemini。它支持在 Git 工作树中并行执行任务、在原会话中按反馈修订，以及对执行器进行盲测。在 Antigravity 的 Agent Monitor 中可以查看任务进度和执行器额度，并签收已完成的任务。
+**第一次使用**　Apple 芯片用户可从 [Releases](https://github.com/ReuKingMata/multi-agent-mcp-mac/releases) 下载以 `macos-arm64.zip` 结尾的应用包。需要 macOS 12.3 或更高版本、本机 Python、Git 及至少一个已配置的执行器。下载包采用本地签名，未经 Apple 公证。如果系统阻止打开，建议检查源码后[在本机构建](#从源码构建与验证)。
 
+![Mac 版任务看板，显示模拟的跨模型审查、配额和用量](docs/images/macos-monitor.png)
+
+*截图使用离线模拟数据。费用仅覆盖有报价的任务，完整账单以服务商为准。*
+
+本项目基于 [RyanQuin7846/multi-agent-mcp](https://github.com/RyanQuin7846/multi-agent-mcp) 的 [9411cef](https://github.com/RyanQuin7846/multi-agent-mcp/commit/9411ceff995c9aded8f550dbad1f7218f9c6f043)，保留上游许可、MCP 工具和 Windows 脚本。Mac 版新增独立桌面窗口、命令行启动器和本地验证脚本。
+
+- [Mac 版快速开始](#mac-版快速开始)
 - [环境要求](#环境要求)
 - [安装](#安装)
 - [配置](#配置)
@@ -15,7 +22,57 @@ Multi-Agent MCP Dispatcher 让 Antigravity 和其他 MCP 客户端将编码、�
 - [文档](#文档)
 - [测试](#测试)
 
+## Mac 版快速开始
+
+### 在桌面直接使用
+
+解压下载包，双击 `Multi-Agent MCP.app`。从源码构建时，应用位于 `build/`。也可以把这个应用复制到“应用程序”文件夹。它自带调度器和原版看板，通过标准输入输出通信，无需安装 Antigravity 或启动网页服务。Mac 版采用本地签名，未做 Apple 公证。需要本机有 Python 和 Git，建议用 Python 3.11 以上版本。启动器也能使用 Apple 命令行工具随附的 Python 3.9.6。
+
+1. 点击右上角 **New task**，选择可用的执行器。选 **Choose** 指定项目文件夹，首次建议用小型测试项目。保留 **Read only**，模型名称留空时沿用执行器的默认设置。
+2. 在指令框输入“阅读 README，列出项目入口、运行环境和一项需要确认的风险。只读，不修改任何文件。”点击 **Dispatch**。真实任务会把指令和执行器选取的上下文发送给相应服务，可能占用订阅额度或产生费用。请勿选择包含未授权材料的文件夹。
+3. 查看任务卡片，点击打开结果、日志和用量。需要其他模型复核时，用 **New task** 选择另一执行器，指定同一项目和待审查内容。并发写代码时，请为各任务准备单独的 Git 工作树。
+4. 点 **Revise** 选择可续接的任务，输入审查意见。返工沿用原目录和原权限。核验结果后点 **Sign off** 签收。取消需在发起任务的客户端操作。桌面任务结束前请保持窗口打开。
+
+看板汇总最近 25 条普通任务，包括返工轮次。Token 总数为输入加输出，缓存读取已计入输入。金额只合计执行器明确报告的美元用量，同时注明有报价的任务数。订阅额度、估算费用和实际账单分别查看。仅有周额度的 Codex 账号会在 5 小时栏显示 **No data**。Claude 若仅有钥匙串登录信息，可能只显示本地日志用量。桌面不会为自动续期而发送 Claude 模型请求。
+
+### 接入模型与 MCP 客户端
+
+在源码根目录运行下列命令。使用已装到“应用程序”的版本时，可将 `./bin/magent` 替换为 `"/Applications/Multi-Agent MCP.app/Contents/Resources/bin/magent"`。启动器会查找系统、Homebrew、用户目录，以及 Codex 和 ChatGPT 应用附带的 Codex CLI。可通过 `MAGENT_PYTHON` 指定 Python 的绝对路径。
+
+```sh
+./bin/magent workers
+./bin/magent config codex
+./bin/magent stats --last 25
+```
+
+- `workers` 检查可执行文件或 API 密钥是否存在。使用 CLI 前须单独完成登录。可用的执行器包括 `codex`、`claude`、`agy`（Gemini）及设置了 `DEEPSEEK_API_KEY` 的 DeepSeek。终端临时设置的环境变量通常不会传递给访达启动的应用。要沿用当前终端的设置，可直接运行 `"./build/Multi-Agent MCP.app/Contents/MacOS/MultiAgentMCP"`。请勿把密钥写进源码、任务指令或共享压缩包。
+- `config` 只打印配置，不修改任何客户端。可选宿主为 `codex`、`gemini`、`claude`、`local`。按客户端格式填写绝对路径命令 `bin/magent`、参数 `mcp` 和环境变量 `MULTI_AGENT_HOST_CLIENT`。Codex 作为宿主时会自动排除 Codex 执行器，只有 Codex 时可直接用独立窗口。自动编排、Git 工作树、角色预设和盲测保留在 MCP 工具中。
+- 桌面和 `bin/magent mcp` 共享 `~/Library/Application Support/Multi-Agent MCP/state`。这里保存任务、输出及日志，请按项目资料妥善保管。可用 `MULTI_AGENT_STATE_DIR` 改成另一个绝对路径。裸跑 `server.py` 仍用原版的 `.state`。有历史任务后即可用 `stats` 查看汇总。
+
+### 从源码构建与验证
+
+安装 Apple 命令行工具后运行下列命令。启动和打包均使用仓库随附的监控页面，无需下载 npm 依赖。完整测试需要 Git 工作区、Python 3.11+ 和支持 TypeScript 的 Node（本机验证为 24）。
+
+```sh
+git clone https://github.com/ReuKingMata/multi-agent-mcp-mac.git
+cd multi-agent-mcp-mac
+python3 scripts/build_macos.py
+open "build/Multi-Agent MCP.app"
+```
+
+需要复测时，从源码根目录运行以下命令。
+
+```sh
+python3 scripts/smoke_macos.py
+python3 scripts/smoke_desktop.py
+python3 scripts/verify_macos.py
+```
+
+两项 smoke 测试使用临时目录、模拟执行器和模拟额度。桌面测试会短暂打开两个测试窗口，将模拟界面预览保存到 `build/offline-preview.png`。测试记录不会混入日常任务。
+
 ## 环境要求
+
+以下各节保留上游通用 MCP 接入与 Windows 使用说明。Mac 独立窗口可直接按上方步骤运行。
 
 - Python 3.10 或更高版本。服务端和 `magent` 只使用 Python 标准库。
 - Git，用于克隆仓库、管理工作树，以及运行 `magent` 的仓库命令。
@@ -26,7 +83,7 @@ Multi-Agent MCP Dispatcher 让 Antigravity 和其他 MCP 客户端将编码、�
 ## 安装
 
 ```sh
-git clone https://github.com/RyanQuin7846/multi-agent-mcp.git
+git clone https://github.com/ReuKingMata/multi-agent-mcp-mac.git
 ```
 
 在 Windows 上，从克隆后的仓库目录运行安装脚本。
@@ -366,7 +423,9 @@ python scripts/verify_release.py
 
 ## 致谢
 
-Google Gemini 负责集成验收。OpenAI GPT / Codex 参与后端和发布验证，Anthropic Claude 参与架构、安装和文档，DeepSeek 参与 `magent` 和边界审查。
+感谢 [RyanQuin7846](https://github.com/RyanQuin7846) 和上游贡献者。[第三方许可说明](THIRD_PARTY_NOTICES.md)列出了看板依赖。
+
+在上游项目中，Google Gemini 负责集成验收。OpenAI GPT / Codex 参与后端和发布验证，Anthropic Claude 参与架构、安装和文档，DeepSeek 参与 `magent` 和边界审查。
 
 ## 许可证
 

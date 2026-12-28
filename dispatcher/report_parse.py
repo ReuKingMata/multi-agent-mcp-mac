@@ -1,5 +1,7 @@
 """Extract the monitor header from a worker's seven-field report."""
 
+from __future__ import annotations
+
 import re
 
 

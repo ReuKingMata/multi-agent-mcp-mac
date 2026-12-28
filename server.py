@@ -309,7 +309,8 @@ def _format_quota_summary(snapshot: dict[str, Any]) -> str:
     if codex.get("status") == "ok":
         fh = (codex.get("five_hour") or {}).get("used_percent")
         wk = (codex.get("weekly") or {}).get("used_percent")
-        lines.append(f"- Codex: 5h used {fh}%, weekly used {wk}% (plan={codex.get('plan_type')})")
+        available = [f"{name} used {percent}%" for name, percent in (("5h", fh), ("weekly", wk)) if percent is not None]
+        lines.append(f"- Codex: {', '.join(available) or 'no reported windows'} (plan={codex.get('plan_type')})")
     else:
         lines.append(f"- Codex: {codex.get('status')} ({codex.get('error', '')})")
 
@@ -506,6 +507,7 @@ def build_server(state_dir: Path | None = None, compact_mode: bool | None = None
                     "status": t.get("status"),
                     **_ack_fields(t),
                     "rounds": t.get("rounds", 1),
+                    "resumable": bool(t.get("session_id")),
                     "model": t.get("model") or resolve_worker_default_model(str(t.get("worker") or ""), t.get("reasoning_effort")),
                     "reasoning_effort": t.get("reasoning_effort"),
                     "sandbox_mode": t.get("sandbox_mode"),

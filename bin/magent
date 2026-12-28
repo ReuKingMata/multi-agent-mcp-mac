@@ -1,0 +1,52 @@
+#!/bin/sh
+# Finder and MCP clients often use only the system PATH. Keep the caller's cwd.
+set -eu
+umask 077
+export PATH="${PATH:-/usr/bin:/bin}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+script=$0
+while [ -L "$script" ]; do
+    link=$(/usr/bin/readlink "$script")
+    case "$link" in
+        /*) script=$link ;;
+        *) script=$(/usr/bin/dirname "$script")/$link ;;
+    esac
+done
+root=$(CDPATH='' cd -P "$(/usr/bin/dirname "$script")/.." && pwd)
+entry=$root/scripts/macos_cli.py
+
+if [ -n "${MAGENT_PYTHON:-}" ]; then
+    case "$MAGENT_PYTHON" in
+        /*) exec "$MAGENT_PYTHON" -I -B -S -X utf8 "$entry" "$@" ;;
+        *) echo 'MAGENT_PYTHON must be an absolute path.' >&2; exit 2 ;;
+    esac
+fi
+
+# Prefer 3.10+ and avoid probing Apple's developer-tools shim unless needed.
+fallback=
+for candidate in "$(command -v python3 || true)" \
+    /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+    /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+    /opt/homebrew/opt/python@3.1*/bin/python3.1? /usr/local/opt/python@3.1*/bin/python3.1? \
+    "${HOME:-}/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3.12"
+do
+    case "$candidate" in
+        /usr/bin/python3) continue ;;
+        /*) ;;
+        *) continue ;;
+    esac
+    [ -x "$candidate" ] || continue
+    version=$("$candidate" -I -B -S -c 'import sys; print(sys.version_info.major * 100 + sys.version_info.minor)' 2>/dev/null) || continue
+    if [ "$version" -ge 310 ]; then
+        exec "$candidate" -I -B -S -X utf8 "$entry" "$@"
+    elif [ "$version" = 309 ]; then
+        fallback=$candidate
+    fi
+done
+if [ -z "$fallback" ] && [ -x /usr/bin/python3 ]; then
+    fallback=/usr/bin/python3
+fi
+if [ -n "$fallback" ]; then
+    exec "$fallback" -I -B -S -X utf8 "$entry" "$@"
+fi
+echo 'Python 3.9+ is required. Set MAGENT_PYTHON to its absolute path.' >&2
+exit 1

@@ -8,13 +8,14 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 
@@ -105,6 +106,18 @@ def validate_cli_arg(value: str, name: str, pattern: str = r"[A-Za-z0-9._:@/-]{1
     return value
 
 
+def _macos_path(path: str) -> str:
+    """GUI-launched MCP hosts may omit Homebrew and user-installed CLI tools."""
+    home = Path.home()
+    extras = (
+        str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin",
+        str(home / ".cargo/bin"), str(home / ".gemini/antigravity/bin"),
+    )
+    # Do not turn an empty GUI PATH into a search of the task's working directory.
+    existing = [entry for entry in path.split(os.pathsep) if entry] or os.defpath.split(os.pathsep)
+    return os.pathsep.join(dict.fromkeys([*existing, *extras]))
+
+
 def build_sanitized_subprocess_env(
     extra_env: Mapping[str, str] | None = None,
     keep_vars: Iterable[str] | None = None,
@@ -115,6 +128,9 @@ def build_sanitized_subprocess_env(
         key: value for key, value in os.environ.items()
         if not key.upper().endswith(_SECRET_SUFFIXES) or key.upper() in keep
     }
+    if sys.platform == "darwin" and "PATH" in env:
+        # npm shims commonly use #!/usr/bin/env node, even when invoked by absolute path.
+        env["PATH"] = _macos_path(env["PATH"])
     if extra_env:
         env.update(extra_env)
     worker = _SUBPROCESS_WORKER.get()
@@ -182,21 +198,33 @@ def _unwrap_windows_npm_shim(name: str, resolved_path: str) -> str:
 
 
 def find_executable(name: str, env_var: str) -> str | None:
-    """Resolve an executable on PATH, env override, or common Windows user locations."""
-    override = os.environ.get(env_var, "").strip()
+    """Prefer an explicit override, then PATH and platform-specific installation locations."""
+    search_path = _macos_path(os.environ.get("PATH", os.defpath)) if sys.platform == "darwin" else None
+    override = os.path.expanduser(os.environ.get(env_var, "").strip())
     if override:
         override_path = Path(override)
         if override_path.exists():
             return _unwrap_windows_npm_shim(name, str(override_path))
-        found = shutil.which(override)
+        found = shutil.which(override, path=search_path)
         if found:
             return _unwrap_windows_npm_shim(name, found)
 
-    found = shutil.which(name)
+    found = shutil.which(name, path=search_path)
     if found:
         return _unwrap_windows_npm_shim(name, found)
 
     home = Path.home()
+    if sys.platform == "darwin":
+        if name == "codex":
+            for apps in (Path("/Applications"), home / "Applications"):
+                for binary in (
+                    apps / "Codex.app/Contents/Resources/codex",
+                    apps / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                ):
+                    if binary.is_file() and os.access(binary, os.X_OK):
+                        return str(binary)
+        return None
+
     appdata = Path(os.environ.get("APPDATA", str(home / "AppData" / "Roaming")))
     local_appdata = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
 
@@ -375,7 +403,7 @@ def _is_cmd_wrapper(cmd: list[str]) -> bool:
     """Return True if cmd is wrapped via `cmd.exe /c ...` (which must spawn a child process)."""
     return (
         len(cmd) >= 2
-        and Path(cmd[0]).name.lower() == "cmd.exe"
+        and PureWindowsPath(cmd[0]).name.lower() == "cmd.exe"
         and cmd[1].lower() == "/c"
     )
 

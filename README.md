@@ -1,11 +1,18 @@
-# Multi-Agent MCP Dispatcher
+# Multi-Agent MCP for macOS
 
-[![MIT Licensed](https://img.shields.io/badge/license-MIT-brightgreen.svg?style=flat-square)](LICENSE)
+**English** · [简体中文](README.zh-CN.md) · [Download for Mac](https://github.com/ReuKingMata/multi-agent-mcp-mac/releases) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
-English | [简体中文](README.zh-CN.md)
+Assign coding and review tasks to Codex, Claude Code, Gemini or DeepSeek from a Mac desktop window. Inspect changes, request revisions and sign off. The monitor tracks provider quotas, token usage and reported costs across recent tasks.
 
-Multi-Agent MCP Dispatcher lets Antigravity and other MCP clients send coding and review tasks to Claude Code CLI, OpenAI Codex CLI, the DeepSeek API, or Gemini through the Antigravity CLI (`agy`). It supports parallel work in Git worktrees, follow-up revisions in worker sessions, and blind benchmarks. Antigravity's Agent Monitor shows task activity and worker quotas, and lets you sign off finished work.
+**Apple silicon** · Download the app archive ending in `macos-arm64.zip` from [Releases](https://github.com/ReuKingMata/multi-agent-mcp-mac/releases). You need macOS 12.3 or later, Python, Git and at least one configured worker. The app is ad hoc signed and has no Apple notarization. If macOS blocks the download, review the code and [build locally](#macos).
 
+![Mac desktop showing two simulated workers, a review queue, token usage and quotas](docs/images/macos-monitor.png)
+
+*Offline demo data. The cost total includes only tasks with reported prices. Check your provider for billing.*
+
+This Mac port is based on [RyanQuin7846/multi-agent-mcp](https://github.com/RyanQuin7846/multi-agent-mcp) at [9411cef](https://github.com/RyanQuin7846/multi-agent-mcp/commit/9411ceff995c9aded8f550dbad1f7218f9c6f043). It preserves the upstream MIT license, MCP tools and Windows scripts, and adds the desktop host, Mac launcher and verification scripts.
+
+- [macOS](#macos)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -15,7 +22,33 @@ Multi-Agent MCP Dispatcher lets Antigravity and other MCP clients send coding an
 - [Documentation](#documentation)
 - [Testing](#testing)
 
+## macOS
+
+Unzip the release and open `Multi-Agent MCP.app`, or copy it to Applications. For the downloaded app, the CLI is inside `Multi-Agent MCP.app/Contents/Resources/bin/magent`.
+
+To build from source, use a Mac with the Apple command line tools and Git installed. Python 3.11+ is recommended. The launcher supports Apple's Python 3.9.6 as a runtime fallback and accepts an absolute `MAGENT_PYTHON` override.
+
+```sh
+git clone https://github.com/ReuKingMata/multi-agent-mcp-mac.git
+cd multi-agent-mcp-mac
+python3 scripts/build_macos.py
+./bin/magent workers
+open "build/Multi-Agent MCP.app"
+```
+
+The locally signed app bundles the dispatcher and prebuilt Agent Monitor. It runs a private stdio session and needs no web server, PowerShell, Antigravity or npm install. It uses an installed Python interpreter. The build targets the current Mac architecture and macOS 12.3 or later. Rebuild after changing the source. The app is not notarized.
+
+- **New task** opens a worker and project picker. Tasks default to read-only. Select trusted projects only. Providers can receive project data and charge for requests. Use separate worktrees for concurrent writers.
+- Inspect results in the monitor, request **Revise** for a resumable session and **Sign off** after review. Keep the window open for active tasks. Cancel tasks in the client that started them.
+- The header totals input and output for the latest 25 non-benchmark tasks, including revisions. Reported USD costs exclude unpriced tasks. Codex accounts with a single weekly window have no 5h value. Claude may fall back to local counts on macOS. Quota refresh does not send a Claude prompt on Mac.
+- Use `./bin/magent config codex` to print a config snippet. Choose the actual host from `codex`, `gemini`, `claude`, or `local`. An MCP host excludes itself from dispatch. The desktop runs as a local host and can use Codex on its own. To inherit shell-only environment variables, launch `"./build/Multi-Agent MCP.app/Contents/MacOS/MultiAgentMCP"` from that shell.
+- The app, `./bin/magent mcp` and `./bin/magent stats --last 25` share `~/Library/Application Support/Multi-Agent MCP/state` by default. Keep this history private. Set `MULTI_AGENT_STATE_DIR` for another store. Running the original Python entry points directly keeps their original defaults.
+
+Use `python3 scripts/smoke_macos.py` for offline stdio and CLI checks. After building, run `python3 scripts/smoke_desktop.py` to exercise the WebKit window and task forms against temporary workers. Run `python3 scripts/verify_macos.py` in a Git checkout with Python 3.11+ and a TypeScript-capable Node (tested on 24) for the unit suite, skill validation and offline smoke test.
+
 ## Requirements
+
+The following sections cover the upstream MCP and Windows workflows. The standalone Mac window has its own setup above.
 
 - Python 3.10 or newer. The server and `magent` use the Python standard library.
 - Git to clone the repository and use worktrees or `magent`'s repository commands.
@@ -26,7 +59,7 @@ Multi-Agent MCP Dispatcher lets Antigravity and other MCP clients send coding an
 ## Installation
 
 ```sh
-git clone https://github.com/RyanQuin7846/multi-agent-mcp.git
+git clone https://github.com/ReuKingMata/multi-agent-mcp-mac.git
 ```
 
 On Windows, run the installer from the checkout.
@@ -366,7 +399,9 @@ The four gates run the test suite, validate the orchestrator and meeting-room wo
 
 ## Credits
 
-Google Gemini led integration acceptance. OpenAI GPT / Codex worked on the backend and release verification, Anthropic Claude on architecture, installation, and documentation, and DeepSeek on `magent` and boundary reviews.
+Thanks to [RyanQuin7846](https://github.com/RyanQuin7846) and the upstream contributors. See the [third-party notices](THIRD_PARTY_NOTICES.md) for the bundled monitor.
+
+On the upstream project, Google Gemini led integration acceptance. OpenAI GPT / Codex worked on the backend and release verification, Anthropic Claude on architecture, installation, and documentation, and DeepSeek on `magent` and boundary reviews.
 
 ## License
 

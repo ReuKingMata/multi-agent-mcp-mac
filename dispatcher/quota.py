@@ -2,7 +2,7 @@
 
 Also a read-only Google Colab compute-unit snapshot (``colab usage``) so idle runtimes do not burn CU unnoticed.
 
-All collectors are cached, thread-safe, zero-dependency, and consume zero LLM tokens.
+Collectors use the standard library and share a thread-safe cache.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from .usage import normalize_usage
 from .workers.base import (
     _build_windows_safe_cmd,
     _terminate_process_tree,
+    build_sanitized_subprocess_env,
     find_executable,
     is_worker_enabled,
     run_no_child_subprocess,
@@ -568,6 +569,22 @@ def _normalize_window(obj: Any) -> dict[str, Any] | None:
     }
 
 
+def _codex_windows(limits: dict[str, Any]) -> tuple[dict | None, dict | None]:
+    """Weekly-only subscriptions can report their 7-day window as primary."""
+    windows = {}
+    for field, legacy_minutes in (("primary", 300), ("secondary", 10080)):
+        window = _normalize_window(limits.get(field))
+        if not window:
+            continue
+        # Older app-servers only provide position. An explicit duration takes precedence.
+        minutes = window["window_mins"]
+        if minutes is None:
+            windows.setdefault(legacy_minutes, window)
+        elif minutes in (300, "300", 10080, "10080"):
+            windows[int(minutes)] = window
+    return windows.get(300), windows.get(10080)
+
+
 def fetch_codex_quota(timeout_seconds: int = 12) -> dict[str, Any]:
     """Query official Codex 5h & weekly rate limits via `codex app-server --stdio`."""
     binary = find_executable("codex", "CODEX_BIN")
@@ -598,9 +615,12 @@ def fetch_codex_quota(timeout_seconds: int = 12) -> dict[str, Any]:
     try:
         proc = subprocess.Popen(
             cmd,
+            start_new_session=os.name != "nt",
+            env=build_sanitized_subprocess_env(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            # The JSON-RPC reader only drains stdout. Never block on a full diagnostics pipe.
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -651,12 +671,6 @@ def fetch_codex_quota(timeout_seconds: int = 12) -> dict[str, Any]:
                 proc.stdout.close()
             except (OSError, ValueError):
                 pass
-        if proc.stderr:
-            try:
-                proc.stderr.close()
-            except (OSError, ValueError):
-                pass
-
         if rpc_error:
             return _failed_quota("codex app-server", rpc_error)
         if not rate_result:
@@ -667,25 +681,20 @@ def fetch_codex_quota(timeout_seconds: int = 12) -> dict[str, Any]:
             }
 
         rl = rate_result.get("rateLimits") if isinstance(rate_result.get("rateLimits"), dict) else rate_result
-        primary = _normalize_window(rl.get("primary"))
-        secondary = _normalize_window(rl.get("secondary"))
-
-        # Check buckets if primary/secondary live under rateLimitsByLimitId
-        if not primary and isinstance(rate_result.get("rateLimitsByLimitId"), dict):
-            for bucket in rate_result["rateLimitsByLimitId"].values():
-                if isinstance(bucket, dict) and (bucket.get("primary") or bucket.get("secondary")):
-                    rl = bucket
-                    primary = _normalize_window(bucket.get("primary"))
-                    secondary = _normalize_window(bucket.get("secondary"))
-                    break
+        five_hour, weekly = _codex_windows(rl)
+        buckets = rate_result.get("rateLimitsByLimitId")
+        if not (five_hour or weekly) and isinstance(buckets, dict) and isinstance(buckets.get("codex"), dict):
+            # Never substitute a separate feature's allowance for the general Codex limit.
+            rl = buckets["codex"]
+            five_hour, weekly = _codex_windows(rl)
 
         credits = rl.get("credits") if isinstance(rl.get("credits"), dict) else None
         return {
             "status": "ok",
             "source": "codex app-server",
             "plan_type": rl.get("planType") or rl.get("plan_type"),
-            "five_hour": primary,
-            "weekly": secondary,
+            "five_hour": five_hour,
+            "weekly": weekly,
             "credits": credits,
             "fetched_at": _now_iso(),
         }
@@ -754,6 +763,9 @@ def _claude_may_auth_without_token_file() -> bool:
 def _refresh_claude_oauth_via_cli(timeout_seconds: int = 20) -> bool:
     """Trigger a lightweight Haiku ping via Claude Code CLI so it refreshes its own OAuth accessToken."""
     global _CLAUDE_LAST_REFRESH_ATTEMPT
+    # Opening or refreshing a Mac window must never submit a billable prompt.
+    if sys.platform == "darwin":
+        return False
     with _CLAUDE_REFRESH_LOCK:
         now = time.monotonic()
         if _CLAUDE_LAST_REFRESH_ATTEMPT > 0 and (now - _CLAUDE_LAST_REFRESH_ATTEMPT) < _CLAUDE_REFRESH_COOLDOWN_SECONDS:
@@ -770,6 +782,7 @@ def _refresh_claude_oauth_via_cli(timeout_seconds: int = 20) -> bool:
     try:
         res = subprocess.run(
             cmd,
+            env=build_sanitized_subprocess_env(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1022,7 +1035,7 @@ def fetch_gemini_quota(timeout_seconds: int = 12) -> dict[str, Any]:
         return {
             "status": "unavailable",
             "source": "agy usage --json",
-            "error": "agy CLI not found. Install it with `irm https://antigravity.google/cli/install.ps1 | iex` or set AGY_BIN in mcp_config.json.",
+            "error": "Install the Antigravity CLI (agy) or set AGY_BIN to its executable.",
         }
 
     cmd = _build_windows_safe_cmd([binary, "usage", "--json"])
@@ -1136,6 +1149,8 @@ def fetch_colab_usage(timeout_seconds: float = 10) -> dict[str, Any]:
             return {"status": "unavailable", "source": _COLAB_SOURCE, "error": "Colab CLI not found."}
         proc = subprocess.Popen(
             _build_windows_safe_cmd([binary, "usage"]),
+            start_new_session=os.name != "nt",
+            env=build_sanitized_subprocess_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

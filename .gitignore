@@ -25,3 +25,9 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Local desktop bundle and screenshots
+/build/
+
+# Local project board, internal notes and worker reports
+/.agent/

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+<title>Multi-Agent MCP</title>
+<style>
+:root { color-scheme:light dark; --page:#f2f2f7; --card:white; --ink:#1d1d1f; --muted:#626269; --line:#0002; --accent:#0066d6 }
+@media (prefers-color-scheme: dark) {
+ :root { --page:#000; --card:#1c1c1e; --ink:#fafafa; --muted:#aeaeb2; --line:#fff3; --accent:#0a75df }
+}
+* { box-sizing:border-box }
+body { margin:0; height:100vh; background:var(--page); color:var(--ink); font:13px -apple-system,sans-serif; display:flex; flex-direction:column }
+header,.row,footer { display:flex; align-items:center; gap:10px }
+header { padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card) }
+#summary { flex:1; font-variant-numeric:tabular-nums; line-height:1.6; color:var(--muted) }
+strong { color:var(--ink); font-weight:600 }
+button,input,textarea,select { font:inherit; padding:8px 12px; border:1px solid var(--line); border-radius:9px; background:var(--card); color:inherit }
+button { font-weight:550; cursor:pointer; white-space:nowrap }
+button:hover { filter:brightness(.93) }
+button:disabled { opacity:.48; cursor:default }
+.primary { background:var(--accent); color:white; border-color:transparent }
+iframe { flex:1; width:100%; border:0; min-height:0 }
+dialog { width:550px; background:var(--card); color:inherit; border-radius:18px; border:1px solid var(--line); box-shadow:0 24px 72px #0003; padding:24px }
+dialog::backdrop { background:#0005 }
+h2 { margin:0 0 15px; font-size:20px; letter-spacing:-.5px }
+label { display:block; font-weight:550; margin:14px 0 6px }
+input,textarea,select { width:100%; background:var(--page) }
+textarea { resize:vertical; min-height:88px; line-height:1.5 }
+p { font-size:12px; line-height:1.55; color:var(--muted) }
+.row>div { flex:1 }
+footer { justify-content:flex-end; margin-top:16px }
+#error { color:#fa5544; overflow-wrap:anywhere }
+#notice { text-align:center; padding:8px; background:var(--card); color:var(--muted) }
+[hidden] { display:none }
+</style>
+<body>
+<header>
+ <div id="summary">Connecting to the local dispatcher…</div>
+ <button id="revise" disabled>Revise…</button>
+ <button id="new" class="primary" disabled>＋ New task</button>
+</header>
+<div id="notice" hidden role="status"></div>
+<iframe id="monitor" title="Agent Monitor" sandbox="allow-scripts"></iframe>
+<dialog id="editor">
+ <form id="form">
+  <h2 id="heading">New task</h2>
+  <fieldset id="fresh" style="border:0;margin:0;padding:0">
+   <div class="row">
+    <div><label for="worker">Worker</label><select id="worker" required></select></div>
+    <div><label for="mode">Access</label><select id="mode"><option value="read-only">Read only</option><option value="workspace-write">Workspace write</option></select></div>
+   </div>
+   <label for="folder">Project folder</label>
+   <div class="row"><input id="folder" placeholder="/path/to/project" pattern="/.*" required><button type="button" id="browse">Choose…</button></div>
+   <label for="model">Model override (optional)</label><input id="model" placeholder="Worker default" autocomplete="off">
+  </fieldset>
+  <div id="previous" hidden><label for="task">Resume a recent task</label><select id="task"></select></div>
+  <label for="prompt">Instructions</label><textarea id="prompt" rows="5" required placeholder="Describe the work, its scope and how to verify it."></textarea>
+  <p id="warning"></p>
+  <p id="error" role="alert"></p>
+  <footer><button type="button" id="close">Cancel</button><button id="send" class="primary">Dispatch</button></footer>
+ </form>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const frame = $('monitor');
+const post = data => frame.contentWindow.postMessage({jsonrpc:'2.0', ...data}, '*');
+const api = (name, args = {}) => window.webkit.messageHandlers.magent.postMessage({name, arguments:args});
+const theme = matchMedia('(prefers-color-scheme: dark)');
+const context = () => ({theme:theme.matches?'dark':'light', displayMode:'fullscreen', platform:'desktop'});
+const notify = text => { $('notice').textContent = text; $('notice').hidden = !text; };
+let tasks = [], initialized = false, health, revision = false, sending = false;
+const monitorTools = new Set(['monitor_snapshot','monitor_task_detail','monitor_task_diff','monitor_cancel_task','monitor_ack_task','monitor_benchmark_detail']);
+
+function summary(snap) {
+  tasks = snap.tasks || [];
+  const costs = tasks.map(t => t.cost_summary || {});
+  const sum = key => costs.reduce((total,c) => total + (c[key] || 0),0);
+  const priced = costs.filter(c => c.cost_usd != null).length;
+  const partial = costs.some(c => c.usage_partial || c.usage_missing);
+  const total = sum('input_tokens') + sum('output_tokens');
+  $('summary').innerHTML = tasks.length
+    ? '<strong>' + tasks.length + (tasks.length === 1 ? ' recent task' : ' recent tasks') + '</strong> &nbsp; · &nbsp; ' + total.toLocaleString() + ' tokens' +
+      (partial ? ' (partial)' : '') + ' &nbsp; · &nbsp; ' +
+      (priced ? '$' + sum('cost_usd').toFixed(4) + ' reported ('+priced+'/'+tasks.length+')' : 'Cost unavailable')
+    : '<strong>Local dispatcher</strong> &nbsp; · &nbsp; No tasks yet';
+  $('revise').disabled = !tasks.some(resumable);
+  if (initialized && health && snap.quotas?.updated_at) document.body.dataset.ready = 'true';
+}
+function resumable(t) {
+  return t.resumable && t.status !== 'running' && ['read-only','workspace-write'].includes(t.sandbox_mode)
+         && health?.workers[t.worker]?.available;
+}
+async function refresh() {
+  const result = await api('monitor_snapshot');
+  if (!result.structuredContent) throw Error('Could not load task history.');
+  summary(result.structuredContent);
+  post({method:'ui/notifications/tool-result', params:result});
+}
+async function connect() {
+  health = (await api('agent_doctor')).structuredContent;
+  const entries = Object.entries(health.workers);
+  for (const [key, info] of entries.sort((a,b) => Number(b[1].available) - Number(a[1].available))) {
+    const option = new Option(key + (info.available ? '' : ' (unavailable)'), key);
+    option.disabled = !info.available;
+    $('worker').add(option);
+  }
+  $('new').disabled = !entries.some(([,info])=>info.available);
+  if ($('new').disabled) notify('No worker found. Install and sign in to a provider CLI or supply DEEPSEEK_API_KEY, then reopen.');
+  await refresh();
+  // A cold quota probe runs in the background. Do not leave an empty dashboard for the 15 s polling interval.
+  for (let attempt = 0; attempt < 5 && !document.body.dataset.ready; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    await refresh();
+  }
+}
+window.addEventListener('message', async event => {
+  if (event.source !== frame.contentWindow || event.data?.jsonrpc !== '2.0') return;
+  const {id,method,params} = event.data;
+  if (method === 'ui/initialize') {
+    post({id,result:{protocolVersion:params.protocolVersion,hostInfo:{name:'magent-mac',version:'1.0'},
+          hostCapabilities:{serverTools:{}},hostContext:context()}});
+  } else if (method === 'ui/notifications/initialized' && !initialized) {
+    initialized = true;
+    connect().catch(err=>notify(String(err)));
+  } else if (id != null) {
+    try {
+      if (method !== 'tools/call' || !monitorTools.has(params.name)) throw Error('Unsupported monitor request.');
+      const result = await api(params.name,params.arguments || {});
+      if (params.name === 'monitor_cancel_task') {
+        const state = result.structuredContent;
+        if (state?.cancel_state === 'none' && state.status === 'running') {
+          notify('This task is still running. Cancel it in the client that started it.');
+        } else {
+          notify(state?.note || (result.isError ? 'Cancellation failed.' : ''));
+        }
+      }
+      if (params.name === 'monitor_snapshot' && result.structuredContent) summary(result.structuredContent);
+      post({id,result});
+    } catch (e) { post({id,error:{code:-32603,message:String(e)}}); }
+  }
+});
+theme.onchange = () => post({method:'ui/notifications/host-context-changed',params:context()});
+function edit(revise) {
+  revision = revise;
+  $('heading').textContent = revise ? 'Request a revision' : 'New task';
+  $('fresh').hidden = $('fresh').disabled = revise;
+  $('previous').hidden = !revise;
+  $('task').replaceChildren(...tasks.filter(resumable).map(t =>
+    new Option(t.worker + ' · ' + t.sandbox_mode + ' · ' + (t.label || t.task_id) + ' · ' + t.task_id, t.task_id)));
+  $('prompt').value = $('error').textContent = '';
+  $('mode').value = 'read-only';
+  $('warning').textContent = (revise ? 'Uses the selected session, folder and access level. ' : '') +
+    'The worker may send project data to its provider and incur charges. Only submit trusted folders. Keep this window open until completion.';
+  $('send').textContent = revise ? 'Send feedback' : 'Dispatch';
+  $('editor').showModal();
+}
+$('browse').onclick = async () => { const dir = await api('folder'); if (dir) $('folder').value = dir; };
+$('new').onclick = () => edit(false);
+$('revise').onclick = () => edit(true);
+$('close').onclick = () => $('editor').close();
+$('editor').oncancel = e => { if (sending) e.preventDefault(); };
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  if (sending) return;
+  sending = $('send').disabled = $('close').disabled = true;
+  $('error').textContent = '';
+  try {
+    const text = $('prompt').value.trim();
+    const args = revision ? {task_id:$('task').value,feedback:text} :
+      {worker:$('worker').value,prompt:text,working_dir:$('folder').value,sandbox_mode:$('mode').value};
+    if (!revision && $('model').value.trim()) args.model = $('model').value.trim();
+    const result = await api(revision?'revise_task':'dispatch_task',{...args,wait_seconds:0});
+    const data = result.structuredContent;
+    if (result.isError || !data?.task_id) {
+      const reset = data?.resets_at ? ' · Resets ' + new Date(data.resets_at).toLocaleString() : '';
+      throw Error((data?.error || result.content[0].text) + reset);
+    }
+    $('editor').close();
+    const warnings = [...(data.preflight_warnings || []), data.quota_warning];
+    if (data.fanout_warning) warnings.push('Concurrency limit reached. Wait for active tasks before starting more.');
+    notify(warnings.filter(Boolean).join(' '));
+    refresh().catch(e=>notify(String(e)));
+    setTimeout(()=>refresh().catch(e=>notify(String(e))), 1500);
+  } catch (e) { $('error').textContent = String(e); }
+  finally { sending = $('send').disabled = $('close').disabled = false; }
+};
+frame.srcdoc = __MONITOR_DOCUMENT__;
+setTimeout(()=>{ if (!initialized) notify('Monitor did not connect. Reopen the app and check the bundled monitor.'); },8000);
+</script>
+</body>
+</html>
